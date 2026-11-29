@@ -1,7 +1,9 @@
 import json
 import os
+import re
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 
 import requests
 
@@ -12,6 +14,7 @@ API_URL = "https://data.garbinwx.org/api/earthquakes.json"
 SEEN_FILE = "seen_quakes.json"
 MAX_POSTS_PER_RUN = 10
 HEADERS = {"User-Agent": "earthquake-discord-webhook/1.0"}
+PH_TIME = timezone(timedelta(hours=8))
 
 
 def quake_id(q):
@@ -34,21 +37,41 @@ def color_for(mag):
     return 0xED4245
 
 
+def when_text(q):
+    dt = datetime.fromisoformat(q["timestamp_iso"]).astimezone(PH_TIME)
+    time_text = f"{dt.hour % 12 or 12}:{dt.minute:02d} {'AM' if dt.hour < 12 else 'PM'}"
+    date_text = f"{dt.day} {dt.strftime('%B')} {dt.year}"
+    return time_text, date_text
+
+
+def clean_place(q):
+    return re.sub(r"^0+(\d)", r"\1", q["location"])
+
+
+def summary_sentence(q):
+    time_text, date_text = when_text(q)
+    depth = q["depth_km"]
+    unit = "kilometer" if depth == 1 else "kilometers"
+    return (
+        f"An earthquake occurred at around {time_text} this {date_text}, "
+        f"with its epicenter at {clean_place(q)}. "
+        f"The depth of the hypocenter is estimated to be {depth} {unit}, "
+        f"and the earthquake's magnitude is estimated at M{q['magnitude']}."
+    )
+
+
 def build_embed(q):
-    mag = q["magnitude"]
+    time_text, date_text = when_text(q)
     return {
-        "title": f"🌋 Magnitude {mag} Earthquake",
-        "description": q["location"],
+        "title": "CLN Earthquake Information",
+        "description": summary_sentence(q),
         "url": q["bulletin_url"].replace("\\", "/"),
-        "color": color_for(mag),
+        "color": color_for(q["magnitude"]),
         "fields": [
-            {"name": "Magnitude", "value": str(mag), "inline": True},
-            {"name": "Depth", "value": f"{q['depth_km']} km", "inline": True},
-            {
-                "name": "Coordinates",
-                "value": f"{q['latitude']}, {q['longitude']}",
-                "inline": True,
-            },
+            {"name": "Date and time", "value": f"{date_text}, {time_text}", "inline": False},
+            {"name": "Magnitude", "value": str(q["magnitude"]), "inline": False},
+            {"name": "Location", "value": clean_place(q), "inline": False},
+            {"name": "Depth", "value": f"{q['depth_km']} km", "inline": False},
         ],
         "timestamp": q["timestamp_iso"],
         "footer": {"text": "Source: PHIVOLCS via GarbinWx API"},
