@@ -23,4 +23,8 @@ jobs:
           git config user.name "quake-bot"
           git config user.email "quake-bot@users.noreply.github.com"
           git add seen_usgs.json
-          git diff --cached --quiet || (git pull --rebase && git commit -m "Update seen USGS quakes" && git push)
+          if ! git diff --cached --quiet; then
+            git commit -m "Update seen USGS quakes"
+            git pull --rebase
+            git push
+          fi
