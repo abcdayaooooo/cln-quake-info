@@ -1,0 +1,118 @@
+import json
+import os
+import sys
+import time
+
+import requests
+
+WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL", "")
+MIN_MAGNITUDE = float(os.environ.get("MIN_MAGNITUDE", "4.0"))
+
+API_URL = "https://data.garbinwx.org/api/earthquakes.json"
+SEEN_FILE = "seen_quakes.json"
+MAX_POSTS_PER_RUN = 10
+HEADERS = {"User-Agent": "earthquake-discord-webhook/1.0"}
+
+
+def quake_id(q):
+    return f"{q['timestamp_iso']}|{q['latitude']}|{q['longitude']}"
+
+
+def get_earthquakes():
+    r = requests.get(API_URL, headers=HEADERS, timeout=60)
+    r.raise_for_status()
+    return r.json()["earthquakes"]
+
+
+def color_for(mag):
+    if mag < 4:
+        return 0x57F287
+    if mag < 5:
+        return 0xFEE75C
+    if mag < 6:
+        return 0xE67E22
+    return 0xED4245
+
+
+def build_embed(q):
+    mag = q["magnitude"]
+    return {
+        "title": f"🌋 Magnitude {mag} Earthquake",
+        "description": q["location"],
+        "url": q["bulletin_url"].replace("\\", "/"),
+        "color": color_for(mag),
+        "fields": [
+            {"name": "Magnitude", "value": str(mag), "inline": True},
+            {"name": "Depth", "value": f"{q['depth_km']} km", "inline": True},
+            {
+                "name": "Coordinates",
+                "value": f"{q['latitude']}, {q['longitude']}",
+                "inline": True,
+            },
+        ],
+        "timestamp": q["timestamp_iso"],
+        "footer": {"text": "Source: PHIVOLCS via GarbinWx API"},
+    }
+
+
+def post_to_discord(embed):
+    payload = {"username": "Quake Alerts", "embeds": [embed]}
+    for _ in range(3):
+        r = requests.post(WEBHOOK_URL, json=payload, timeout=15)
+        if r.status_code == 429:
+            time.sleep(r.json().get("retry_after", 2) + 0.5)
+            continue
+        r.raise_for_status()
+        return
+    raise RuntimeError("Discord kept rate-limiting us.")
+
+
+def save_seen(ids):
+    with open(SEEN_FILE, "w", encoding="utf-8") as f:
+        json.dump(sorted(ids), f)
+
+
+def main():
+    if not WEBHOOK_URL:
+        print("Missing DISCORD_WEBHOOK_URL secret.")
+        sys.exit(1)
+
+    quakes = get_earthquakes()
+    feed_ids = {quake_id(q) for q in quakes}
+
+    if not os.path.exists(SEEN_FILE):
+        save_seen(feed_ids)
+        post_to_discord(
+            {
+                "title": "✅ Earthquake alerts are on",
+                "description": f"I'll post new earthquakes of magnitude "
+                f"**{MIN_MAGNITUDE}** and above.",
+                "color": 0x5865F2,
+            }
+        )
+        print("First run done.")
+        return
+
+    with open(SEEN_FILE, "r", encoding="utf-8") as f:
+        seen = set(json.load(f))
+
+    new = [
+        q
+        for q in quakes
+        if quake_id(q) not in seen and q["magnitude"] >= MIN_MAGNITUDE
+    ]
+    new.sort(key=lambda q: q["timestamp_iso"])
+
+    posted = set()
+    for q in new[-MAX_POSTS_PER_RUN:]:
+        post_to_discord(build_embed(q))
+        posted.add(quake_id(q))
+        print(f"Posted: M{q['magnitude']} {q['location']}")
+        time.sleep(1.5)
+
+    save_seen(feed_ids | posted)
+    print(f"Done. {len(posted)} alert(s) sent.")
+
+
+if __name__ == "__main__":
+    main()
