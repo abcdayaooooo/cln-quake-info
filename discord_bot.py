@@ -48,6 +48,12 @@ def clean_place(q):
     return re.sub(r"^0+(\d)", r"\1", q["location"])
 
 
+def is_final(q):
+    # PHIVOLCS bulletin links end in _B2F.html when it is the final information.
+    url = q["bulletin_url"].replace("\\", "/")
+    return re.search(r"_B\d+F\.html$", url) is not None
+
+
 def summary_sentence(q):
     time_text, date_text = when_text(q)
     depth = q["depth_km"]
@@ -62,17 +68,20 @@ def summary_sentence(q):
 
 def build_embed(q):
     time_text, date_text = when_text(q)
+    fields = [
+        {"name": "Date and time", "value": f"{date_text}, {time_text}", "inline": False},
+        {"name": "Magnitude", "value": str(q["magnitude"]), "inline": False},
+        {"name": "Location", "value": clean_place(q), "inline": False},
+        {"name": "Depth", "value": f"{q['depth_km']} km", "inline": False},
+    ]
+    if is_final(q):
+        fields.append({"name": "Status", "value": "Final", "inline": False})
     return {
         "title": "CLN Earthquake Information",
         "description": summary_sentence(q),
         "url": q["bulletin_url"].replace("\\", "/"),
         "color": color_for(q["magnitude"]),
-        "fields": [
-            {"name": "Date and time", "value": f"{date_text}, {time_text}", "inline": False},
-            {"name": "Magnitude", "value": str(q["magnitude"]), "inline": False},
-            {"name": "Location", "value": clean_place(q), "inline": False},
-            {"name": "Depth", "value": f"{q['depth_km']} km", "inline": False},
-        ],
+        "fields": fields,
         "timestamp": q["timestamp_iso"],
         "footer": {"text": "Source: PHIVOLCS via GarbinWx API"},
     }
