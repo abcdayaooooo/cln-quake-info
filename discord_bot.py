@@ -54,6 +54,24 @@ def is_final(q):
     return re.search(r"_B\d+F\.html$", url) is not None
 
 
+def image_url(q):
+    # The epicentral map sits next to the bulletin page: same name, .jpg
+    url = q["bulletin_url"].replace("\\", "/")
+    return re.sub(r"\.html$", ".jpg", url)
+
+
+def download_image(q):
+    """Returns the map image as bytes, or None if it is not available."""
+    try:
+        r = requests.get(image_url(q), headers=HEADERS, timeout=20)
+        ok = r.status_code == 200 and r.headers.get("Content-Type", "").startswith("image")
+        if ok and 1000 < len(r.content) < 8_000_000:
+            return r.content
+    except Exception as e:
+        print(f"No map image ({e})")
+    return None
+
+
 def summary_sentence(q):
     time_text, date_text = when_text(q)
     depth = q["depth_km"]
@@ -87,10 +105,19 @@ def build_embed(q):
     }
 
 
-def post_to_discord(embed):
-    payload = {"username": "CLN Earthquake Information", "embeds": [embed]}
+def post_to_discord(embed, image=None):
+    payload = {"username": "Quake Alerts", "embeds": [embed]}
     for _ in range(3):
-        r = requests.post(WEBHOOK_URL, json=payload, timeout=15)
+        if image:
+            embed["image"] = {"url": "attachment://map.jpg"}
+            r = requests.post(
+                WEBHOOK_URL,
+                data={"payload_json": json.dumps(payload)},
+                files={"files[0]": ("map.jpg", image, "image/jpeg")},
+                timeout=30,
+            )
+        else:
+            r = requests.post(WEBHOOK_URL, json=payload, timeout=15)
         if r.status_code == 429:
             time.sleep(r.json().get("retry_after", 2) + 0.5)
             continue
@@ -137,7 +164,7 @@ def main():
 
     posted = set()
     for q in new[-MAX_POSTS_PER_RUN:]:
-        post_to_discord(build_embed(q))
+        post_to_discord(build_embed(q), download_image(q))
         posted.add(quake_id(q))
         print(f"Posted: M{q['magnitude']} {q['location']}")
         time.sleep(1.5)
