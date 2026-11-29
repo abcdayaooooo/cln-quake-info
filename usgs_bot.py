@@ -24,7 +24,7 @@ def feed_url():
         name = "1.0_day"
     else:
         name = "all_day"
-    return f"https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/{name}.geojson"
+    return f"https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_hour.geojson"
 
 
 def get_earthquakes():
