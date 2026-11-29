@@ -75,7 +75,7 @@ def build_embed(f):
 
 
 def post_to_discord(embed):
-    payload = {"username": "USGS Quake Alerts", "embeds": [embed]}
+    payload = {"username": "USGS Earthquake Information", "embeds": [embed]}
     for _ in range(3):
         r = requests.post(WEBHOOK_URL, json=payload, timeout=15)
         if r.status_code == 429:
