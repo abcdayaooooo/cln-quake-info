@@ -1,4 +1,4 @@
-name: Quake alerts
+name: CLN Earthquake Information
 on:
   schedule:
     - cron: "*/5 * * * *"
