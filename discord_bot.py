@@ -80,7 +80,7 @@ def summary_sentence(q):
         f"An earthquake occurred at around {time_text} this {date_text}, "
         f"with its epicenter at {clean_place(q)}. "
         f"The depth of the hypocenter is estimated to be {depth} {unit}, "
-        f"and the earthquake's magnitude is estimated at M{q['magnitude']}."
+        f"and the earthquake's magnitude is estimated at {q['magnitude']}."
     )
 
 
