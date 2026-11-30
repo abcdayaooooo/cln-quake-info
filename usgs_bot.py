@@ -59,6 +59,10 @@ def place_text(f):
     return f["properties"].get("place") or "Unknown location"
 
 
+def iso_time(f):
+    return datetime.fromtimestamp(f["properties"]["time"] / 1000, tz=timezone.utc).isoformat()
+
+
 def summary_sentence(f):
     time_text, date_text = when_text(f)
     depth = depth_km(f)
@@ -94,15 +98,79 @@ def build_embed(f):
         "url": p.get("url"),
         "color": color_for(p["mag"]),
         "fields": fields,
-        "timestamp": datetime.fromtimestamp(p["time"] / 1000, tz=timezone.utc).isoformat(),
+        "timestamp": iso_time(f),
         "footer": {"text": "Source: USGS"},
     }
 
 
-def post_to_discord(embed):
+def build_followup_embed(f, label):
+    p = f["properties"]
+    return {
+        "title": "CLN Earthquake Information",
+        "description": f"{label} for the magnitude {p['mag']} earthquake at {place_text(f)}.",
+        "url": p.get("url"),
+        "color": color_for(p["mag"]),
+        "timestamp": iso_time(f),
+        "footer": {"text": "Source: USGS"},
+    }
+
+
+def pick_image(f):
+    """Returns (label, image_url) for the best map USGS has, or (None, None)."""
+    p = f["properties"]
+    types = p.get("types") or ""
+    if "shakemap" not in types and "dyfi" not in types:
+        return None, None
+    try:
+        r = requests.get(p["detail"], headers=HEADERS, timeout=30)
+        r.raise_for_status()
+        products = r.json()["properties"]["products"]
+    except Exception as e:
+        print(f"Could not read details for {f['id']} ({e})")
+        return None, None
+
+    for prod in products.get("shakemap", []):
+        item = (prod.get("contents") or {}).get("download/intensity.jpg")
+        if item and item.get("url"):
+            return "ShakeMap", item["url"]
+
+    for prod in products.get("dyfi", []):
+        contents = prod.get("contents") or {}
+        for suffix in ("_ciim.jpg", "_ciim_geo.jpg"):
+            for key, item in contents.items():
+                if key.endswith(suffix) and item.get("url"):
+                    return "Did You Feel It? map", item["url"]
+    return None, None
+
+
+def download_image(url):
+    for attempt in range(1, 3):
+        try:
+            r = requests.get(url, headers=HEADERS, timeout=30)
+            ctype = r.headers.get("Content-Type", "")
+            size = len(r.content)
+            if r.status_code == 200 and ctype.startswith("image") and 1000 < size < 8_000_000:
+                return r.content
+            print(f"Image try {attempt}: status {r.status_code}, type '{ctype}', {size} bytes")
+        except Exception as e:
+            print(f"Image try {attempt} failed: {e}")
+        time.sleep(2)
+    return None
+
+
+def post_to_discord(embed, image=None):
     payload = {"username": "USGS Quake Alerts", "embeds": [embed]}
     for _ in range(3):
-        r = requests.post(WEBHOOK_URL, json=payload, timeout=15)
+        if image:
+            embed["image"] = {"url": "attachment://map.jpg"}
+            r = requests.post(
+                WEBHOOK_URL,
+                data={"payload_json": json.dumps(payload)},
+                files={"files[0]": ("map.jpg", image, "image/jpeg")},
+                timeout=60,
+            )
+        else:
+            r = requests.post(WEBHOOK_URL, json=payload, timeout=15)
         if r.status_code == 429:
             time.sleep(r.json().get("retry_after", 2) + 0.5)
             continue
@@ -111,9 +179,18 @@ def post_to_discord(embed):
     raise RuntimeError("Discord kept rate-limiting us.")
 
 
-def save_seen(ids):
+def load_state():
+    """Returns (seen, pending). 'pending' = posted without a map, still waiting for one."""
+    with open(SEEN_FILE, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if isinstance(data, list):  # older file format
+        return set(data), set()
+    return set(data.get("seen", [])), set(data.get("pending", []))
+
+
+def save_state(seen, pending):
     with open(SEEN_FILE, "w", encoding="utf-8") as f:
-        json.dump(sorted(ids), f)
+        json.dump({"seen": sorted(seen), "pending": sorted(pending)}, f)
 
 
 def main():
@@ -122,10 +199,11 @@ def main():
         sys.exit(1)
 
     quakes = get_earthquakes()
-    feed_ids = {f["id"] for f in quakes}
+    by_id = {f["id"]: f for f in quakes}
+    feed_ids = set(by_id)
 
     if not os.path.exists(SEEN_FILE):
-        save_seen(feed_ids)
+        save_state(feed_ids, set())
         post_to_discord(
             {
                 "title": "✅ USGS earthquake alerts are on",
@@ -137,9 +215,27 @@ def main():
         print("First run done.")
         return
 
-    with open(SEEN_FILE, "r", encoding="utf-8") as f:
-        seen = set(json.load(f))
+    seen, pending = load_state()
 
+    # 1) Earlier alerts that were posted without a map: send it once USGS has one.
+    sent_followups = 0
+    for qid in sorted(pending):
+        f = by_id.get(qid)
+        if f is None:  # fell out of the 24-hour feed, stop waiting
+            pending.discard(qid)
+            continue
+        if sent_followups >= MAX_POSTS_PER_RUN:
+            break
+        label, url = pick_image(f)
+        image = download_image(url) if url else None
+        if image:
+            post_to_discord(build_followup_embed(f, label), image)
+            pending.discard(qid)
+            sent_followups += 1
+            print(f"Follow-up posted: {label} for {qid}")
+            time.sleep(1.5)
+
+    # 2) Brand new earthquakes.
     new = [
         f
         for f in quakes
@@ -151,13 +247,18 @@ def main():
 
     posted = set()
     for f in new[-MAX_POSTS_PER_RUN:]:
-        post_to_discord(build_embed(f))
+        label, url = pick_image(f)
+        image = download_image(url) if url else None
+        post_to_discord(build_embed(f), image)
         posted.add(f["id"])
-        print(f"Posted: M{f['properties']['mag']} {f['properties'].get('place')}")
+        if not image:
+            pending.add(f["id"])
+        print(f"Posted: M{f['properties']['mag']} {f['properties'].get('place')}"
+              f"{' (with ' + label + ')' if image else ''}")
         time.sleep(1.5)
 
-    save_seen(feed_ids | posted)
-    print(f"Done. {len(posted)} alert(s) sent.")
+    save_state(feed_ids | posted, pending & feed_ids)
+    print(f"Done. {len(posted)} alert(s) sent, {sent_followups} follow-up(s).")
 
 
 if __name__ == "__main__":
