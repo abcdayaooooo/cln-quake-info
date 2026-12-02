@@ -1,0 +1,78 @@
+name: CLN Tsunami Information
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+    inputs:
+      force_send:
+        description: "Send to Discord even if there are no alerts (for testing)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tsunami-alert
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Fetch tsunami data
+        run: |
+          curl -fsS --retry 3 --retry-delay 5 \
+            https://data.garbinwx.org/api/tsunami.json -o tsunami.json
+          jq empty tsunami.json   # fail if the response isn't valid JSON
+
+      - name: Check for alerts
+        id: check
+        run: |
+          COUNT=$(jq '.tsunami | length' tsunami.json)
+          # Hash only the alert data, not the metadata timestamp,
+          # so the same alert always produces the same hash
+          HASH=$(jq -cS '.tsunami' tsunami.json | sha256sum | cut -c1-16)
+          mkdir -p .state && echo "$HASH" > .state/last_sent
+          echo "count=$COUNT" >> "$GITHUB_OUTPUT"
+          echo "hash=$HASH" >> "$GITHUB_OUTPUT"
+          echo "Active alerts: $COUNT"
+
+      - name: Check if this alert was already sent
+        id: dedupe
+        uses: actions/cache@v4
+        with:
+          path: .state
+          key: tsunami-sent-${{ steps.check.outputs.hash }}
+
+      - name: Send to Discord
+        if: >-
+          (steps.check.outputs.count != '0' && steps.dedupe.outputs.cache-hit != 'true')
+          || inputs.force_send == true
+        env:
+          WEBHOOK: ${{ secrets.TSUNAMI_WEBHOOK }}
+        run: |
+          if [ -z "$WEBHOOK" ]; then
+            echo "::error::TSUNAMI_WEBHOOK secret is missing or empty"
+            exit 1
+          fi
+
+          PAYLOAD=$(jq -c '{
+            username: "Tsunami Alert",
+            embeds: [{
+              title: "🌊 Tsunami Advisory",
+              description: ("```json\n" + (.tsunami | tojson | .[0:3800]) + "\n```"),
+              color: 15158332,
+              footer: { text: "Source: PHIVOLCS via GarbinWx API" },
+              timestamp: .metadata.last_updated
+            }]
+          }' tsunami.json)
+
+          curl -fsS --retry 3 --retry-delay 5 \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD" "$WEBHOOK"
+
+          echo "Sent to Discord."
