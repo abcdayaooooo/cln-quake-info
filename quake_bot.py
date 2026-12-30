@@ -43,29 +43,39 @@ def place_text(location):
     return f"{COMPASS[round(bearing / 45) % 8]} of {town}, {province}"
 
 
-def intensity_text(page):
-    """Highest reported or instrumental intensity, as an Arabic numeral."""
+def intensities(page):
+    """{'instrumental': (number, places), 'reported': (number, places)} from a bulletin."""
     text = re.sub(r"(?i)</(p|tr|td|div)>|<br[^>]*>", " ", page)
     text = " ".join(html.unescape(re.sub(r"<[^>]+>", "", text)).split())
     text = text.partition("Reported Intensities")[2].partition("Expecting")[0]
-    found = re.findall(
-        r"Intensity\s+([IVX]+)\s*[-–:]\s*(.*?)(?=Intensity\s+[IVX]+|Instrumental|$)", text
-    )
+    reported, _, instrumental = text.partition("Instrumental Intensities")
+    result = {}
+    for kind, section in (("instrumental", instrumental), ("reported", reported)):
+        found = re.findall(r"Intensity\s+([IVX]+)\s*[-–:]\s*(.*?)(?=Intensity\s+[IVX]+|$)", section)
+        if not found:
+            continue
+        top = max(ROMAN.get(r, 0) for r, _ in found)
+        places = []
+        for roman, listing in found:
+            if ROMAN.get(roman) == top:
+                for place in listing.split(";"):
+                    name = place.split(",")[-1].strip(" .")
+                    name = name.title() if name.isupper() else name
+                    if name and name not in places:
+                        places.append(name)
+        result[kind] = (top, places)
+    return result
+
+
+def intensity_text(found):
     if not found:
         return ""
-    top = max(ROMAN.get(r, 0) for r, _ in found)
-    places = []
-    for roman, listing in found:
-        if ROMAN.get(roman) == top:
-            for place in listing.split(";"):
-                name = place.split(",")[-1].strip(" .")
-                name = name.title() if name.isupper() else name
-                if name and name not in places:
-                    places.append(name)
+    top = max(number for number, _ in found.values())
+    places = dict.fromkeys(p for number, names in found.values() if number == top for p in names)
     return f", with a maximum intensity of {top} observed in {' and '.join(places)}"
 
 
-def message(q, page):
+def message(q, found):
     t = datetime.fromisoformat(q["timestamp_iso"]).astimezone(PH_TIME)
     clock = f"{t.hour % 12 or 12}:{t.minute:02d} {'a.m.' if t.hour < 12 else 'p.m.'}"
     depth = q["depth_km"]
@@ -73,7 +83,7 @@ def message(q, page):
         f"At around {clock} on {t.day} {t:%B %Y}, a tectonic earthquake occurred "
         f"with its epicenter {place_text(q['location'])}. It had a depth of about "
         f"{depth} kilometer{'' if depth == 1 else 's'} and a magnitude of "
-        f"{q['magnitude']}{intensity_text(page)}."
+        f"{q['magnitude']}{intensity_text(found)}."
     )
 
 
@@ -84,9 +94,22 @@ def post(q):
         bulletin.encoding = "windows-1252"
     image = fetch(re.sub(r"\.html$", ".jpg", url))
     mag = q["magnitude"]
+    found = intensities(bulletin.text) if bulletin else {}
+    summary = "; ".join(f"{number} ({kind})" for kind, (number, _) in found.items())
+    t = datetime.fromisoformat(q["timestamp_iso"]).astimezone(PH_TIME)
+    fields = {
+        "Date and time": f"{t.day} {t:%B %Y}, {t.hour % 12 or 12}:{t:%M %p}",
+        "Magnitude": str(mag),
+        "Location": re.sub(r"^0+(\d)", r"\1", q["location"]),
+        "Depth": f"{q['depth_km']} km",
+        "Maximum intensity:": summary or ("None" if bulletin else "Not available"),
+    }
+    if re.search(r"_B\d+F\.html$", url):
+        fields["Status"] = "Final"
     embed = {
         "title": "CLN Earthquake Information",
-        "description": message(q, bulletin.text if bulletin else ""),
+        "description": message(q, found),
+        "fields": [{"name": k, "value": v} for k, v in fields.items()],
         "url": url,
         "color": 0x57F287 if mag < 4 else 0xFEE75C if mag < 5 else 0xE67E22 if mag < 6 else 0xED4245,
         "footer": {"text": "Source: PHIVOLCS via GarbinWx API"},
