@@ -1,26 +1,37 @@
 name: CLN Earthquake Information
+
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "2-59/5 * * * *"
   workflow_dispatch:
+
 permissions:
   contents: write
+
+concurrency:
+  group: quake-alerts
+
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
-          python-version: "3.12"
+          python-version: "3.13"
       - run: pip install requests
-      - run: python discord_bot.py
+      - run: python quake_bot.py
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-          MIN_MAGNITUDE: "2.6"
-      - name: Save progress
+          MIN_MAGNITUDE: "2.0"
+      - name: Save posted quakes
+        if: always()
         run: |
-          git config user.name "quake-bot"
-          git config user.email "quake-bot@users.noreply.github.com"
+          [ -f seen_quakes.json ] || exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add seen_quakes.json
-          git diff --cached --quiet || (git commit -m "Update seen quakes" && git push)
+          git diff --cached --quiet && exit 0
+          git commit -m "Update seen quakes"
+          git pull --rebase
+          git push
