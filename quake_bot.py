@@ -98,10 +98,10 @@ def post(q):
     summary = "; ".join(f"{number} ({kind})" for kind, (number, _) in found.items())
     t = datetime.fromisoformat(q["timestamp_iso"]).astimezone(PH_TIME)
     fields = {
-        "Date and time": f"{t.day} {t:%B %Y}, {t.hour % 12 or 12}:{t:%M %p}",
-        "Magnitude": str(mag),
-        "Location": re.sub(r"^0+(\d)", r"\1", q["location"]),
-        "Depth": f"{q['depth_km']} km",
+        "Date and time:": f"{t.day} {t:%B %Y}, {t.hour % 12 or 12}:{t:%M %p}",
+        "Magnitude:": str(mag),
+        "Location:": re.sub(r"^0+(\d)", r"\1", q["location"]),
+        "Depth:": f"{q['depth_km']} km",
         "Maximum intensity:": summary or ("None" if bulletin else "Not available"),
     }
     if re.search(r"_B\d+F\.html$", url):
